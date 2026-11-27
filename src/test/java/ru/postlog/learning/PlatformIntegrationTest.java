@@ -9,14 +9,21 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
 class PlatformIntegrationTest {
+    @Autowired MockMvc http;
     @Autowired PlatformService service;
     @Autowired Reports reports;
     @Autowired CourseRepository courses;
@@ -75,6 +82,39 @@ class PlatformIntegrationTest {
         assertThat(reports.courses(student)).containsExactly(new PlatformService.Item(course, "JPA"));
     }
 
+    @Test void studentCanLeaveAndRejoinWithoutLosingWork() throws Exception {
+        service.enroll(course, student);
+        long task = assignment(null);
+        long work = service.submit(task, student, "Решение");
+        service.grade(work, teacher, 9, "Принято");
+        http.perform(delete("/api/courses/{id}/enroll", course).param("studentId", Long.toString(student)))
+                .andExpect(status().isNoContent());
+        assertThat(reports.students(course)).isEmpty();
+        assertThat(reports.courses(student)).isEmpty();
+        assertThat(reports.submissions(student, null)).extracting(Reports.Work::id).containsExactly(work);
+        assertThatThrownBy(() -> service.submit(assignment(null), student, "Новая работа"))
+                .isInstanceOf(ResponseStatusException.class);
+        http.perform(delete("/api/courses/{id}/enroll", course).param("studentId", Long.toString(student)))
+                .andExpect(status().isNotFound());
+        http.perform(post("/api/courses/{id}/enroll", course).param("studentId", Long.toString(student)))
+                .andExpect(status().isCreated());
+        http.perform(post("/api/assignments/{id}/submissions", task).contentType("application/json")
+                        .content("{\"studentId\":" + student + ",\"solution\":\"Повтор\"}"))
+                .andExpect(status().isConflict());
+        assertThat(reports.submissions(student, null)).containsExactly(
+                new Reports.Work(work, task, student, "Решение", 9, "Принято"));
+    }
+
+    @Test void lessonIncludesMaterialsAndInstructions() throws Exception {
+        service.material(lesson, "Документация", "https://example.org/manual");
+        assignment(null);
+        http.perform(get("/api/lessons/{id}", lesson)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("Текст"))
+                .andExpect(jsonPath("$.materials[0].url").value("https://example.org/manual"))
+                .andExpect(jsonPath("$.assignments[0].instructions").value("Напишите запрос"));
+        assertThatThrownBy(() -> service.material(lesson, "Ошибка", "x")).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void duplicateEnrollmentBlockedByDatabase() {
         service.enroll(course, student);
         assertThatThrownBy(() -> service.enroll(course, student)).isInstanceOf(RuntimeException.class);
@@ -103,6 +143,22 @@ class PlatformIntegrationTest {
         service.enroll(course, student);
         long expired = assignment(Instant.EPOCH);
         assertThatThrownBy(() -> service.submit(expired, student, "Решение")).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void missingScoreCannotGradeWork() throws Exception {
+        service.enroll(course, student);
+        long work = service.submit(assignment(null), student, "Решение");
+        http.perform(put("/api/submissions/{id}/grade", work).contentType("application/json")
+                        .content("{\"teacherId\":" + teacher + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+        assertThat(reports.submissions(student, null).get(0).score()).isNull();
+    }
+
+    @Test void invalidMaterialAddressIsRejected() {
+        assertThatThrownBy(() -> service.material(lesson, "Книга", "не ссылка"))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(service.lesson(lesson).materials()).isEmpty();
     }
 
     @Test void invalidGradeRollsBack() {

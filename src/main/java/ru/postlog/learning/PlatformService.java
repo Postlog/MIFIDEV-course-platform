@@ -1,6 +1,7 @@
 package ru.postlog.learning;
 
 import jakarta.persistence.EntityManager;
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +34,9 @@ public class PlatformService {
     public record Item(long id, String title) {}
     public record ModuleView(long id, String title, List<Item> lessons) {}
     public record CourseView(long id, String title, String description, List<ModuleView> modules) {}
+    public record LessonView(long id, String title, String content, List<MaterialView> materials, List<TaskView> assignments) {}
+    public record MaterialView(long id, String title, String url) {}
+    public record TaskView(long id, String title, String instructions, int maxScore, Instant dueAt) {}
     public record OptionView(long id, String caption) {}
     public record QuestionView(long id, String prompt, List<OptionView> options) {}
 
@@ -47,6 +51,12 @@ public class PlatformService {
         return value.strip();
     }
 
+    private static String shortText(String value) {
+        String result = text(value);
+        require(result.codePointCount(0, result.length()) <= 255, "Максимальная длина поля — 255 символов");
+        return result;
+    }
+
     private static void require(boolean ok, String message) {
         if (!ok) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
@@ -58,8 +68,8 @@ public class PlatformService {
 
     public long register(AccountInput data) {
         Account user = new Account();
-        user.name = text(data.name());
-        user.email = text(data.email()).toLowerCase(Locale.ROOT);
+        user.name = shortText(data.name());
+        user.email = shortText(data.email()).toLowerCase(Locale.ROOT);
         require(user.email.matches("[^@\\s]+@[^@\\s]+") && data.role() != null, "Проверьте почту и роль");
         user.role = data.role();
         return insert(user);
@@ -67,13 +77,13 @@ public class PlatformService {
 
     public long category(String name) {
         Category category = new Category();
-        category.name = text(name);
+        category.name = shortText(name);
         return insert(category);
     }
 
     public long saveCourse(Long id, CourseInput data) {
         Course course = id == null ? new Course() : find(Course.class, id);
-        course.title = text(data.title());
+        course.title = shortText(data.title());
         course.description = data.description();
         course.category = find(Category.class, data.categoryId());
         course.teacher = find(Account.class, data.teacherId());
@@ -91,7 +101,7 @@ public class PlatformService {
         require(position > 0, "Порядковый номер должен быть положительным");
         CourseModule module = new CourseModule();
         module.course = find(Course.class, courseId);
-        module.title = text(title);
+        module.title = shortText(title);
         module.position = position;
         return insert(module);
     }
@@ -100,17 +110,33 @@ public class PlatformService {
         require(input.position() > 0, "Порядковый номер должен быть положительным");
         Lesson lesson = new Lesson();
         lesson.module = find(CourseModule.class, moduleId);
-        lesson.title = text(input.title());
+        lesson.title = shortText(input.title());
         lesson.content = text(input.content());
         lesson.position = input.position();
         return insert(lesson);
     }
 
+    @Transactional(readOnly = true)
+    public LessonView lesson(long id) {
+        Lesson lesson = find(Lesson.class, id);
+        return new LessonView(id, lesson.title, lesson.content,
+                lesson.materials.stream().map(m -> new MaterialView(m.getId(), m.title, m.url)).toList(),
+                lesson.assignments.stream()
+                        .map(a -> new TaskView(a.getId(), a.title, a.instructions, a.maxScore, a.dueAt)).toList());
+    }
+
     public long material(long lessonId, String title, String url) {
         Material material = new Material();
         material.lesson = find(Lesson.class, lessonId);
-        material.title = text(title);
-        material.url = text(url);
+        material.title = shortText(title);
+        material.url = shortText(url);
+        try {
+            URI address = URI.create(material.url);
+            require(address.getHost() != null && ("https".equalsIgnoreCase(address.getScheme())
+                    || "http".equalsIgnoreCase(address.getScheme())), "Укажите HTTP(S)-ссылку на материал");
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректная ссылка на материал");
+        }
         return insert(material);
     }
 
@@ -123,6 +149,12 @@ public class PlatformService {
         return insert(enrollment);
     }
 
+    public void unenroll(long courseId, long studentId) {
+        if (enrollments.removeEnrollment(courseId, studentId) == 0) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Запись на курс не найдена");
+        }
+    }
+
     private Account enrolled(long courseId, long studentId) {
         Account user = find(Account.class, studentId);
         require(enrollments.existsByCourseIdAndStudentId(courseId, studentId), "Студент не записан на курс");
@@ -132,7 +164,7 @@ public class PlatformService {
     public long assignment(long lessonId, AssignmentInput data) {
         Assignment task = new Assignment();
         task.lesson = find(Lesson.class, lessonId);
-        task.title = text(data.title());
+        task.title = shortText(data.title());
         task.instructions = text(data.instructions());
         require(data.maxScore() > 0, "Максимальный балл должен быть положительным");
         task.maxScore = data.maxScore();
@@ -153,12 +185,12 @@ public class PlatformService {
         return insert(result);
     }
 
-    public void grade(long id, long teacherId, int score, String feedback) {
+    public void grade(long id, long teacherId, Integer score, String feedback) {
         Submission submission = find(Submission.class, id);
         long owner = em.createQuery("select s.assignment.lesson.module.course.teacher.id from Submission s where s.id=:id", Long.class)
                 .setParameter("id", id).getSingleResult();
         require(owner == teacherId, "Оценку выставляет преподаватель курса");
-        require(score >= 0 && score <= find(Assignment.class, submission.assignment.getId()).maxScore, "Балл вне диапазона");
+        require(score != null && score >= 0 && score <= find(Assignment.class, submission.assignment.getId()).maxScore, "Балл вне диапазона");
         submission.score = score;
         submission.feedback = feedback;
     }
@@ -166,7 +198,7 @@ public class PlatformService {
     public long quiz(long courseId, QuizInput data) {
         Quiz quiz = new Quiz();
         quiz.course = find(Course.class, courseId);
-        quiz.title = text(data.title());
+        quiz.title = shortText(data.title());
         require(data.questions() != null && !data.questions().isEmpty(), "Добавьте вопросы");
         for (QuestionInput input : data.questions()) {
             require(input != null && input.options() != null && input.options().size() >= 2,
@@ -176,12 +208,12 @@ public class PlatformService {
                     "Требуется ровно один правильный вариант");
             Question question = new Question();
             question.quiz = quiz;
-            question.prompt = text(input.prompt());
+            question.prompt = shortText(input.prompt());
             quiz.questions.add(question);
             for (OptionInput item : input.options()) {
                 AnswerOption option = new AnswerOption();
                 option.question = question;
-                option.caption = text(item.caption());
+                option.caption = shortText(item.caption());
                 option.correct = item.correct();
                 question.options.add(option);
             }

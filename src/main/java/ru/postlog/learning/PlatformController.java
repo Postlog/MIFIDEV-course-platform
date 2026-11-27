@@ -20,7 +20,7 @@ public class PlatformController {
     record ModuleInput(String title, int position) {}
     record MaterialInput(String title, String url) {}
     record Answer(long studentId, String solution) {}
-    record Grade(long teacherId, int score, String feedback) {}
+    record Grade(long teacherId, Integer score, String feedback) {}
     record Choices(long studentId, Set<Long> choices) {}
 
     @PostMapping("/users")
@@ -74,6 +74,11 @@ public class PlatformController {
         return platform.lesson(id, data);
     }
 
+    @GetMapping("/lessons/{id}")
+    PlatformService.LessonView lesson(@PathVariable long id) {
+        return platform.lesson(id);
+    }
+
     @PostMapping("/lessons/{id}/materials")
     @ResponseStatus(HttpStatus.CREATED)
     long material(@PathVariable long id, @RequestBody MaterialInput data) {
@@ -84,6 +89,12 @@ public class PlatformController {
     @ResponseStatus(HttpStatus.CREATED)
     long enroll(@PathVariable long id, @RequestParam long studentId) {
         return platform.enroll(id, studentId);
+    }
+
+    @DeleteMapping("/courses/{id}/enroll")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unenroll(@PathVariable long id, @RequestParam long studentId) {
+        platform.unenroll(id, studentId);
     }
 
     @GetMapping("/courses/{id}/students")

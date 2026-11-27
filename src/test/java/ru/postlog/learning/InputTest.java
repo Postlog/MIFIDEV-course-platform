@@ -13,6 +13,10 @@ class InputTest {
         assertThatThrownBy(() -> service.category("  ")).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void categoryMustFitDatabaseColumn() {
+        assertThatThrownBy(() -> service.category("я".repeat(256))).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void invalidEmailRejected() {
         assertThatThrownBy(() -> service.register(new PlatformService.AccountInput("Илья", "hello", Role.STUDENT)))
                 .isInstanceOf(ResponseStatusException.class);
