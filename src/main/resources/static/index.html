@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Каталог курсов</title>
+<style>
+body{max-width:48rem;margin:4rem auto;padding:0 1.2rem;background:#faf8f2;color:#222;font:18px/1.5 "Source Sans 3",sans-serif}
+h1,h2{font-family:Georgia,serif}button{font:inherit;color:#214939;border:1px solid #537564;border-radius:.3rem;background:white;padding:.35rem .8rem;cursor:pointer}
+li{margin:.6rem 0}#catalog{padding:0;list-style:none}article{border-top:1px solid #ccc;margin-top:2rem}
+</style>
+<main><h1>Каталог курсов</h1><ul id="catalog"></ul><article id="detail" aria-live="polite"></article></main>
+<script type="module">
+const catalog = document.querySelector('#catalog');
+const detail = document.querySelector('#detail');
+function node(tag, value) {
+  const element = document.createElement(tag);
+  element.textContent = value;
+  return element;
+}
+async function get(path) {
+  const response = await fetch('/api/courses' + path);
+  if (!response.ok) throw new Error('Не удалось загрузить курсы');
+  return response.json();
+}
+async function show(id) {
+  const course = await get('/' + id);
+  detail.replaceChildren(node('h2', course.title), node('p', course.description));
+  for (const module of course.modules) {
+    const list = node('ol', '');
+    for (const lesson of module.lessons) list.append(node('li', lesson.title));
+    detail.append(node('h3', module.title), list);
+  }
+}
+try {
+  const courses = await get('');
+  if (!courses.length) detail.append(node('p', 'Пока нет опубликованных курсов.'));
+  for (const course of courses) {
+    const item = node('li', '');
+    const button = node('button', course.title);
+    button.onclick = () => show(course.id).catch(error => detail.textContent = error.message);
+    item.append(button);
+    catalog.append(item);
+  }
+} catch(error) { detail.textContent = error.message; }
+</script></html>
